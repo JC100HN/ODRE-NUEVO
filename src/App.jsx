@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { supabase } from './supabaseClient'
 import { Transposer } from 'chord-transposer'
 import Calendar from 'react-calendar'
@@ -26,12 +26,21 @@ const transponer = (texto, cantidad) => {
 };
 
 // --- COMPONENTE: ITEM DE CANCIÓN ---
-function ItemSortable({ c, cancionAbierta, setCancionAbierta, quitarDelSetlist, cambiarCategoria, cambiarSemitonos, modoLectura }) {
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: c.id });
+function ItemSortable({ c, cancionAbierta, setCancionAbierta, quitarDelSetlist, cambiarCategoria, cambiarSemitonos, modoLectura, tamanoLetra, setTamanoLetra }) {
+  // En modo culto no se puede arrastrar (evita mover cantos por accidente)
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: c.id, disabled: modoLectura });
   // Los semitonos ahora se guardan en el plan (c.semitonos), así no se pierden al recargar
   const misSemitonos = c.semitonos || 0;
-  const [tamanoLetra, setTamanoLetra] = useState(16);
   const estaAbierta = cancionAbierta === c.id;
+
+  // En modo culto, al abrir un canto la pantalla se desplaza hasta su inicio
+  const refItem = useRef(null);
+  const asignarRef = (nodo) => { setNodeRef(nodo); refItem.current = nodo; };
+  useEffect(() => {
+    if (estaAbierta && modoLectura && refItem.current) {
+      refItem.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, [estaAbierta, modoLectura]);
 
   const transponerIndividual = transponer;
 
@@ -59,7 +68,7 @@ function ItemSortable({ c, cancionAbierta, setCancionAbierta, quitarDelSetlist, 
   };
 
   return (
-    <div ref={setNodeRef} style={style}>
+    <div ref={asignarRef} style={{...style, scrollMarginTop: '10px'}}>
       <div 
         style={estaAbierta ? estilos.headerActivo : estilos.headerNormal} 
         {...attributes} 
@@ -136,6 +145,58 @@ export default function App() {
   const [filtroTipo, setFiltroTipo] = useState('Alabanza');
   const [planContraido, setPlanContraido] = useState(false);
   const [textoReflexion, setTextoReflexion] = useState('');
+
+  // Tamaño de letra compartido por todos los cantos y recordado en el celular
+  const [tamanoLetra, setTamanoLetra] = useState(() => {
+    try { return Number(localStorage.getItem('tamanoLetra')) || 16; } catch { return 16; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem('tamanoLetra', String(tamanoLetra)); } catch { /* sin almacenamiento */ }
+  }, [tamanoLetra]);
+
+  // --- MODO CULTO: pantalla siempre encendida ---
+  useEffect(() => {
+    if (pantalla !== 'ensayo' || !('wakeLock' in navigator)) return;
+    let candado = null;
+    let activo = true;
+    const pedir = async () => {
+      try {
+        const nuevo = await navigator.wakeLock.request('screen');
+        if (activo) candado = nuevo; else nuevo.release().catch(() => {});
+      } catch { /* el navegador no lo permitió */ }
+    };
+    pedir();
+    // El celular suelta el bloqueo si cambias de app; se vuelve a pedir al regresar
+    const alVolver = () => { if (document.visibilityState === 'visible' && activo) pedir(); };
+    document.addEventListener('visibilitychange', alVolver);
+    return () => {
+      activo = false;
+      document.removeEventListener('visibilitychange', alVolver);
+      if (candado) candado.release().catch(() => {});
+    };
+  }, [pantalla]);
+
+  // --- MODO CULTO: pantalla completa ---
+  const puedePantallaCompleta = typeof document !== 'undefined' && !!document.documentElement.requestFullscreen;
+  const [enPantallaCompleta, setEnPantallaCompleta] = useState(false);
+  useEffect(() => {
+    const alCambiar = () => setEnPantallaCompleta(!!document.fullscreenElement);
+    document.addEventListener('fullscreenchange', alCambiar);
+    return () => document.removeEventListener('fullscreenchange', alCambiar);
+  }, []);
+  useEffect(() => {
+    if (pantalla !== 'ensayo' && document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  }, [pantalla]);
+  const alternarPantallaCompleta = () => {
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    else document.documentElement.requestFullscreen().catch(() => {});
+  };
+
+  // --- MODO CULTO: anterior / siguiente ---
+  const indiceAbierto = setlist.findIndex(c => c.id === cancionAbierta);
+  const irACancion = (i) => {
+    if (i >= 0 && i < setlist.length) setCancionAbierta(setlist[i].id);
+  };
 
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 10 } }),
@@ -262,7 +323,14 @@ export default function App() {
         
         <div style={estilos.navTop}>
            <button onClick={() => setPantalla('inicio')} style={estilos.btnRegresar}>← Inicio</button>
-           <h2 style={estilos.logo}>🎸 {pantalla === 'ensayo' ? 'MODO CULTO' : pantalla.toUpperCase()}</h2>
+           <div style={{display: 'flex', alignItems: 'center', gap: '10px'}}>
+             <h2 style={estilos.logo}>🎸 {pantalla === 'ensayo' ? 'MODO CULTO' : pantalla.toUpperCase()}</h2>
+             {pantalla === 'ensayo' && puedePantallaCompleta && (
+               <button onClick={alternarPantallaCompleta} style={estilos.btnRegresar} title="Pantalla completa">
+                 {enPantallaCompleta ? '🗗' : '⛶'}
+               </button>
+             )}
+           </div>
         </div>
 
         {pantalla === 'reflexion' && (
@@ -317,6 +385,7 @@ export default function App() {
                     {setlist.map(c => (
                         <ItemSortable key={c.id} c={c} cancionAbierta={cancionAbierta} setCancionAbierta={setCancionAbierta}
                             modoLectura={pantalla === 'ensayo'}
+                            tamanoLetra={tamanoLetra} setTamanoLetra={setTamanoLetra}
                             cambiarCategoria={(id, cat) => setSetlist(setlist.map(item => item.id === id ? { ...item, categoria: cat } : item))}
                             cambiarSemitonos={(id, n) => setSetlist(setlist.map(item => item.id === id ? { ...item, semitonos: n } : item))}
                             quitarDelSetlist={(id) => setSetlist(setlist.filter(x => x.id !== id))} 
@@ -326,6 +395,24 @@ export default function App() {
                 </DndContext>
                 {setlist.length === 0 && <div style={{textAlign:'center', padding:'20px', color:'#555'}}>No hay canciones en el plan</div>}
             </div>
+        )}
+
+        {pantalla === 'ensayo' && setlist.length > 0 && (
+          <div style={estilos.barraCulto}>
+            <button
+              onClick={() => irACancion(indiceAbierto - 1)}
+              disabled={indiceAbierto <= 0}
+              style={{...estilos.btnBarra, opacity: indiceAbierto <= 0 ? 0.35 : 1}}
+            >◀ Anterior</button>
+            <span style={{color: '#fff', fontSize: '0.85rem', fontWeight: 'bold', minWidth: '60px', textAlign: 'center'}}>
+              {indiceAbierto >= 0 ? `${indiceAbierto + 1} / ${setlist.length}` : `${setlist.length} cantos`}
+            </span>
+            <button
+              onClick={() => irACancion(indiceAbierto + 1)}
+              disabled={indiceAbierto >= setlist.length - 1}
+              style={{...estilos.btnBarra, opacity: indiceAbierto >= setlist.length - 1 ? 0.35 : 1}}
+            >{indiceAbierto < 0 ? 'Empezar ▶' : 'Siguiente ▶'}</button>
+          </div>
         )}
 
         {pantalla === 'preparar' && (
@@ -379,7 +466,9 @@ const estilos = {
   imgLogoFull: { width: '100%', height: 'auto', objectFit: 'contain' },
   gridMenu: { display: 'grid', gap: '15px' },
   btnMenu: { padding: '18px', borderRadius: '15px', border: 'none', background: '#4da6ff', color: '#000', fontWeight: 'bold', fontSize: '1rem', cursor: 'pointer' },
-  contenedor: { width: '100%', maxWidth: '450px', boxSizing: 'border-box', paddingBottom: '60px', zIndex: 1 },
+  contenedor: { width: '100%', maxWidth: '450px', boxSizing: 'border-box', paddingBottom: '100px', zIndex: 1 },
+  barraCulto: { position: 'fixed', bottom: 0, left: 0, right: 0, display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '12px', padding: '12px 10px calc(12px + env(safe-area-inset-bottom))', background: 'rgba(5,5,5,0.95)', borderTop: '1px solid #1e3a8a', zIndex: 50 },
+  btnBarra: { flex: 1, maxWidth: '170px', padding: '14px 10px', background: '#1e3a8a', color: '#fff', border: 'none', borderRadius: '12px', fontWeight: 'bold', fontSize: '0.95rem' },
   navTop: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '15px', width: '100%', padding: '10px 0', borderBottom: '1px solid rgba(255,255,255,0.1)' },
   logo: { color: '#4da6ff', margin: 0, fontSize: '1.1rem', fontWeight: 'bold' },
   btnRegresar: { background: '#222', color: '#fff', border: '1px solid #444', padding: '10px 15px', borderRadius: '12px', fontSize: '0.85rem' },
