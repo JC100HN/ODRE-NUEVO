@@ -25,6 +25,11 @@ const transponer = (texto, cantidad) => {
   catch (e) { return texto; }
 };
 
+// Iglesias disponibles. Para agregar otra, basta con añadir su nombre aquí.
+const IGLESIAS = ['Monte Alegre', 'El Zapotal', 'Río Blanco'];
+
+const quitarCorchetes = (t) => (t || '').replace(/[[\]]/g, '').trim();
+
 // --- COMPONENTE: ITEM DE CANCIÓN ---
 function ItemSortable({ c, cancionAbierta, setCancionAbierta, quitarDelSetlist, cambiarCategoria, cambiarSemitonos, modoLectura, tamanoLetra, setTamanoLetra }) {
   // En modo culto no se puede arrastrar (evita mover cantos por accidente)
@@ -136,6 +141,17 @@ function ItemSortable({ c, cancionAbierta, setCancionAbierta, quitarDelSetlist, 
 // --- APP PRINCIPAL ---
 export default function App() {
   const [pantalla, setPantalla] = useState('inicio');
+
+  // Iglesia de este celular (se elige una vez y se recuerda)
+  const [iglesia, setIglesia] = useState(() => {
+    try { const g = localStorage.getItem('iglesia'); return IGLESIAS.includes(g) ? g : null; } catch { return null; }
+  });
+  const [elegirIglesia, setElegirIglesia] = useState(false);
+  const seleccionarIglesia = (nombre) => {
+    setIglesia(nombre);
+    setElegirIglesia(false);
+    try { localStorage.setItem('iglesia', nombre); } catch { /* sin almacenamiento */ }
+  };
   const [fecha, setFecha] = useState(new Date());
   const [director, setDirector] = useState("");
   const [canciones, setCanciones] = useState([]);
@@ -214,23 +230,70 @@ export default function App() {
     }
   };
 
-  useEffect(() => {
-    const cargarBiblioteca = async () => {
-      const { data, error } = await supabase.from('CANCIONES').select('*').order('titulo', { ascending: true });
-      if (error) {
-        alert("⚠️ No se pudo cargar la biblioteca de cantos. Revisa tu conexión a internet.");
-        return;
-      }
-      if (data) setCanciones(data.map((c, i) => ({ ...c, id: c.id || `lib-${i}` })));
+  const cargarBiblioteca = async () => {
+    const { data, error } = await supabase.from('CANCIONES').select('*').order('titulo', { ascending: true });
+    if (error) {
+      alert("⚠️ No se pudo cargar la biblioteca de cantos. Revisa tu conexión a internet.");
+      return;
+    }
+    if (data) setCanciones(data.map((c, i) => ({ ...c, id: c.id ?? `lib-${i}` })));
+  };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { cargarBiblioteca(); }, []);
+
+  // --- BIBLIOTECA: agregar / editar cantos ---
+  const [editorCanto, setEditorCanto] = useState(null); // null = cerrado
+  const [guardandoCanto, setGuardandoCanto] = useState(false);
+  const abrirEditor = (c) => {
+    if (c && typeof c.id !== 'number') {
+      alert("Para editar cantos primero hay que actualizar la base de datos (el código SQL).");
+      return;
+    }
+    setEditorCanto(c ? {
+      id: c.id,
+      titulo: c.titulo || '',
+      tono: quitarCorchetes(c.tono || c.key),
+      artista: c.artista || c.cantante || '',
+      tipo: c.tipo || 'Alabanza',
+      bmp: c.bmp ?? '',
+      letra: c.letra || c.lyrics || ''
+    } : { id: null, titulo: '', tono: '', artista: '', tipo: filtroTipo, bmp: '', letra: '' });
+  };
+  const guardarCanto = async () => {
+    const f = editorCanto;
+    if (!f.titulo.trim()) { alert("Escribe el título del canto"); return; }
+    const fila = {
+      titulo: f.titulo.trim().toUpperCase(),
+      tono: f.tono.trim() ? `[${quitarCorchetes(f.tono)}]` : '',
+      artista: f.artista.trim(),
+      tipo: f.tipo,
+      bmp: f.bmp === '' || isNaN(Number(f.bmp)) ? null : Number(f.bmp),
+      letra: f.letra
     };
-    cargarBiblioteca();
-  }, []);
+    setGuardandoCanto(true);
+    const consulta = f.id != null
+      ? supabase.from('CANCIONES').update(fila).eq('id', f.id).select()
+      : supabase.from('CANCIONES').insert(fila).select();
+    const { data, error } = await consulta;
+    setGuardandoCanto(false);
+    if (error || !data || data.length === 0) {
+      const repetido = error && (error.code === '23505' || /duplicate/i.test(error.message || ''));
+      alert(repetido
+        ? "❌ Ya existe un canto con el mismo título, tono y letra."
+        : "❌ No se pudo guardar el canto. Revisa tu conexión a internet e inténtalo de nuevo.");
+      return;
+    }
+    setEditorCanto(null);
+    await cargarBiblioteca();
+    mostrarAviso(f.id != null ? `✅ "${fila.titulo}" actualizado` : `✅ "${fila.titulo}" agregado a la biblioteca`);
+  };
 
   useEffect(() => {
+    if (!iglesia) return;
     let cancelado = false; // evita que una respuesta vieja pise la fecha que se eligió después
     const cargarPlan = async () => {
       const fechaISO = fechaLocalISO(fecha);
-      const { data, error } = await supabase.from('planes_culto').select('*').eq('fecha', fechaISO).maybeSingle();
+      const { data, error } = await supabase.from('planes_culto').select('*').eq('iglesia', iglesia).eq('fecha', fechaISO).maybeSingle();
       if (cancelado) return;
       if (error) {
         alert("⚠️ No se pudo cargar el plan de este día. Revisa tu conexión a internet.");
@@ -244,15 +307,15 @@ export default function App() {
     };
     cargarPlan();
     return () => { cancelado = true; };
-  }, [fecha]);
+  }, [fecha, iglesia]);
 
   // lista: qué canciones guardar (por defecto el plan actual)
   // silencioso: true = sin ventana emergente si sale bien (se usa en el modo culto)
   const guardarPlan = async (lista = setlist, silencioso = false) => {
     const fechaISO = fechaLocalISO(fecha);
     const { error } = await supabase.from('planes_culto').upsert({
-      fecha: fechaISO, director, canciones: lista
-    }, { onConflict: 'fecha' });
+      iglesia, fecha: fechaISO, director, canciones: lista
+    }, { onConflict: 'iglesia,fecha' });
     if (error) {
       alert("❌ No se pudo guardar. Revisa tu conexión a internet e inténtalo de nuevo.");
       return false;
@@ -288,7 +351,7 @@ export default function App() {
     if (password === null) return; // canceló
     if (password !== "1234") { alert("Clave incorrecta"); return; }
     const fechaISO = fechaLocalISO(fecha);
-    const { error } = await supabase.from('planes_culto').delete().eq('fecha', fechaISO);
+    const { error } = await supabase.from('planes_culto').delete().eq('iglesia', iglesia).eq('fecha', fechaISO);
     if (error) {
       alert("❌ No se pudo borrar. Revisa tu conexión a internet e inténtalo de nuevo.");
       return;
@@ -327,12 +390,33 @@ export default function App() {
               <div style={estilos.marcoLogoLibre}>
                 <img src="https://raw.githubusercontent.com/JC100HN/ODRE-NUEVO/main/src/assets/logo%20odre%20nuevo%202.png" alt="logo" style={estilos.imgLogoFull} />
               </div>
-              <h2 style={estilos.subLogoDinamico}>MONTE ALEGRE</h2>
-              <div style={estilos.gridMenu}>
-                 <button onClick={() => setPantalla('preparar')} style={estilos.btnMenu}>📝 Preparar Plan</button>
-                 <button onClick={() => setPantalla('ensayo')} style={estilos.btnMenu}>📖 Empezar Culto</button>
-                 <button onClick={cargarReflexion} style={{...estilos.btnMenu, background: '#10b981', color: '#fff'}}>✨ Reflexión Diaria</button>
-              </div>
+              {(!iglesia || elegirIglesia) ? (
+                <>
+                  <h2 style={{...estilos.subLogoDinamico, fontSize: '1rem', letterSpacing: '2px', marginBottom: '20px'}}>¿De qué iglesia eres?</h2>
+                  <div style={estilos.gridMenu}>
+                    {IGLESIAS.map(nombre => (
+                      <button key={nombre} onClick={() => seleccionarIglesia(nombre)}
+                        style={{...estilos.btnMenu, ...(nombre === iglesia ? {} : {background: 'rgba(255,255,255,0.08)', color: '#fff', border: '1px solid #4da6ff'})}}>
+                        ⛪ ITED {nombre.toUpperCase()}
+                      </button>
+                    ))}
+                    {iglesia && (
+                      <button onClick={() => setElegirIglesia(false)} style={{...estilos.btnRegresar, marginTop: '5px'}}>Cancelar</button>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <button onClick={() => setElegirIglesia(true)} style={estilos.btnIglesia} title="Cambiar iglesia">
+                    {iglesia.toUpperCase()} <span style={{fontSize: '0.8rem', color: '#4da6ff'}}>▾</span>
+                  </button>
+                  <div style={estilos.gridMenu}>
+                     <button onClick={() => setPantalla('preparar')} style={estilos.btnMenu}>📝 Preparar Plan</button>
+                     <button onClick={() => setPantalla('ensayo')} style={estilos.btnMenu}>📖 Empezar Culto</button>
+                     <button onClick={cargarReflexion} style={{...estilos.btnMenu, background: '#10b981', color: '#fff'}}>✨ Reflexión Diaria</button>
+                  </div>
+                </>
+              )}
            </div>
         </div>
       </div>
@@ -380,7 +464,7 @@ export default function App() {
                 <div style={{display:'flex', gap:'5px'}}>
                    <button onClick={() => {
                      const dia = fecha.toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long' }).toUpperCase();
-                     let msj = `🎸 *ORDEN DE CULTO - ITED*\n`;
+                     let msj = `🎸 *ORDEN DE CULTO - ITED ${(iglesia || '').toUpperCase()}*\n`;
                      msj += `📅 *${dia}*\n`;
                      msj += `👤 *Dirige:* ${director}\n\n`;
 
@@ -464,6 +548,41 @@ export default function App() {
           </div>
         )}
 
+        {/* Formulario para agregar o editar un canto de la biblioteca */}
+        {editorCanto && (
+          <div style={estilos.fondoModal}>
+            <div style={{...estilos.modal, height: '92vh', maxWidth: '720px', gap: '10px'}}>
+              <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center'}}>
+                <span style={{color: '#4da6ff', fontWeight: 'bold'}}>{editorCanto.id != null ? '✏️ Editar canto' : '+ Nuevo canto'}</span>
+                <button onClick={() => setEditorCanto(null)} style={estilos.btnX}>×</button>
+              </div>
+              <input placeholder="Título" value={editorCanto.titulo}
+                onChange={(e) => setEditorCanto({...editorCanto, titulo: e.target.value})} style={estilos.campo} />
+              <div style={{display: 'flex', gap: '8px'}}>
+                <input placeholder="Tono (ej. G, Am)" value={editorCanto.tono}
+                  onChange={(e) => setEditorCanto({...editorCanto, tono: e.target.value})} style={{...estilos.campo, flex: 1}} />
+                <input placeholder="BPM" inputMode="numeric" value={editorCanto.bmp}
+                  onChange={(e) => setEditorCanto({...editorCanto, bmp: e.target.value})} style={{...estilos.campo, width: '80px'}} />
+                <select value={editorCanto.tipo} onChange={(e) => setEditorCanto({...editorCanto, tipo: e.target.value})} style={{...estilos.campo, flex: 1}}>
+                  <option value="Alabanza">Alabanza</option>
+                  <option value="Adoración">Adoración</option>
+                </select>
+              </div>
+              <input placeholder="Artista" value={editorCanto.artista}
+                onChange={(e) => setEditorCanto({...editorCanto, artista: e.target.value})} style={estilos.campo} />
+              <textarea placeholder="Letra con acordes..." value={editorCanto.letra}
+                onChange={(e) => setEditorCanto({...editorCanto, letra: e.target.value})}
+                style={{...estilos.campo, flex: 1, fontFamily: 'monospace', resize: 'none', lineHeight: '1.5'}} />
+              <div style={{display: 'flex', gap: '8px'}}>
+                <button onClick={() => setEditorCanto(null)} style={{...estilos.btnRegresar, flex: 1}}>Cancelar</button>
+                <button onClick={guardarCanto} disabled={guardandoCanto} style={{...estilos.btnMiniG, flex: 2, fontSize: '0.95rem', opacity: guardandoCanto ? 0.6 : 1}}>
+                  {guardandoCanto ? 'Guardando...' : '💾 Guardar canto'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {aviso && <div style={estilos.aviso}>{aviso}</div>}
 
         {pantalla === 'ensayo' && setlist.length > 0 && (
@@ -487,6 +606,7 @@ export default function App() {
         {pantalla === 'preparar' && (
           <div style={{position:'relative'}}>
             <div style={estilos.divisor}>BIBLIOTECA</div>
+            <button onClick={() => abrirEditor(null)} style={{...estilos.btnAgregarCulto, marginTop: 0, marginBottom: '10px'}}>+ Nuevo canto</button>
             <input type="text" placeholder="🔍 Buscar canto..." value={busqueda} onChange={(e) => setBusqueda(e.target.value)} style={estilos.search} />
             <div style={estilos.tabs}>
                 {['Alabanza', 'Adoración'].map(t => (
@@ -499,7 +619,10 @@ export default function App() {
                   <div style={{fontSize: '0.85rem', fontWeight: 'bold'}}>{c.titulo}</div>
                   <div style={{fontSize: '0.65rem', color: '#888'}}>{c.cantante || c.artista || 'Voz'}</div>
                 </div>
-                <button onClick={() => setSetlist([...setlist, {...c, id: `set-${Date.now()}-${Math.random()}`, categoria: ''}])} style={estilos.btnP}>+</button>
+                <div style={{display: 'flex', gap: '8px', alignItems: 'center'}}>
+                  <button onClick={() => abrirEditor(c)} style={estilos.btnEditar} title="Editar canto">✏️</button>
+                  <button onClick={() => setSetlist([...setlist, {...c, id: `set-${Date.now()}-${Math.random()}`, categoria: ''}])} style={estilos.btnP}>+</button>
+                </div>
               </div>
             ))}
           </div>
@@ -539,6 +662,9 @@ const estilos = {
   btnMenu: { padding: '18px', borderRadius: '15px', border: 'none', background: '#4da6ff', color: '#000', fontWeight: 'bold', fontSize: '1rem', cursor: 'pointer' },
   contenedor: { width: '100%', maxWidth: '450px', boxSizing: 'border-box', paddingBottom: '100px', zIndex: 1 },
   barraCulto: { position: 'fixed', bottom: 0, left: 0, right: 0, display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '12px', padding: '12px 10px calc(12px + env(safe-area-inset-bottom))', background: 'rgba(5,5,5,0.95)', borderTop: '1px solid #1e3a8a', zIndex: 50 },
+  btnIglesia: { background: 'none', border: 'none', color: '#fff', fontSize: '1.4rem', fontWeight: '800', letterSpacing: '5px', marginBottom: '35px', padding: '5px 10px', cursor: 'pointer' },
+  btnEditar: { background: '#222', border: '1px solid #333', width: '40px', height: '40px', borderRadius: '50%', fontSize: '1rem', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 0 },
+  campo: { padding: '12px', background: '#151515', border: '1px solid #333', color: '#fff', borderRadius: '10px', fontSize: '16px', boxSizing: 'border-box', width: '100%' },
   btnIrCulto: { background: '#10b981', color: '#fff', border: 'none', padding: '10px 14px', borderRadius: '12px', fontSize: '0.85rem', fontWeight: 'bold' },
   btnAgregarCulto: { width: '100%', padding: '14px', marginTop: '6px', background: 'transparent', color: '#4da6ff', border: '2px dashed #1e3a8a', borderRadius: '10px', fontWeight: 'bold', fontSize: '0.95rem' },
   fondoModal: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.75)', zIndex: 100, display: 'flex', justifyContent: 'center', alignItems: 'flex-end' },
