@@ -246,16 +246,39 @@ export default function App() {
     return () => { cancelado = true; };
   }, [fecha]);
 
-  const guardarPlan = async () => {
+  // lista: qué canciones guardar (por defecto el plan actual)
+  // silencioso: true = sin ventana emergente si sale bien (se usa en el modo culto)
+  const guardarPlan = async (lista = setlist, silencioso = false) => {
     const fechaISO = fechaLocalISO(fecha);
     const { error } = await supabase.from('planes_culto').upsert({
-      fecha: fechaISO, director, canciones: setlist
+      fecha: fechaISO, director, canciones: lista
     }, { onConflict: 'fecha' });
     if (error) {
       alert("❌ No se pudo guardar. Revisa tu conexión a internet e inténtalo de nuevo.");
-    } else {
-      alert("✅ Sincronizado");
+      return false;
     }
+    if (!silencioso) alert("✅ Sincronizado");
+    return true;
+  };
+
+  // --- MODO CULTO: agregar canto de última hora ---
+  const [buscadorCulto, setBuscadorCulto] = useState(false);
+  const [busquedaCulto, setBusquedaCulto] = useState('');
+  const [aviso, setAviso] = useState('');
+  const mostrarAviso = (texto) => {
+    setAviso(texto);
+    setTimeout(() => setAviso(''), 2500);
+  };
+  const agregarUltimaHora = async (cancion) => {
+    const nueva = { ...cancion, id: `set-${Date.now()}-${Math.random()}`, categoria: '' };
+    // Se coloca justo después del canto abierto; si no hay ninguno abierto, al final
+    const posicion = indiceAbierto >= 0 ? indiceAbierto + 1 : setlist.length;
+    const nuevaLista = [...setlist.slice(0, posicion), nueva, ...setlist.slice(posicion)];
+    setSetlist(nuevaLista);
+    setBuscadorCulto(false);
+    setBusquedaCulto('');
+    const ok = await guardarPlan(nuevaLista, true);
+    if (ok) mostrarAviso(`✅ "${cancion.titulo}" agregado al plan`);
   };
 
   const borrarPlan = async () => {
@@ -324,7 +347,13 @@ export default function App() {
         <div style={estilos.navTop}>
            <button onClick={() => setPantalla('inicio')} style={estilos.btnRegresar}>← Inicio</button>
            <div style={{display: 'flex', alignItems: 'center', gap: '10px'}}>
-             <h2 style={estilos.logo}>🎸 {pantalla === 'ensayo' ? 'MODO CULTO' : pantalla.toUpperCase()}</h2>
+             <h2 style={estilos.logo}>🎸 {pantalla === 'ensayo' ? 'CULTO' : pantalla.toUpperCase()}</h2>
+             {pantalla === 'preparar' && (
+               <button onClick={() => setPantalla('ensayo')} style={estilos.btnIrCulto}>▶ Ir al culto</button>
+             )}
+             {pantalla === 'ensayo' && (
+               <button onClick={() => setPantalla('preparar')} style={estilos.btnRegresar} title="Editar plan">✏️</button>
+             )}
              {pantalla === 'ensayo' && puedePantallaCompleta && (
                <button onClick={alternarPantallaCompleta} style={estilos.btnRegresar} title="Pantalla completa">
                  {enPantallaCompleta ? '🗗' : '⛶'}
@@ -371,7 +400,7 @@ export default function App() {
                      window.open(`https://wa.me/?text=${encodeURIComponent(msj.trim())}`, '_blank');
                    }} style={estilos.btnWA}>📲</button>
                    <button onClick={borrarPlan} style={estilos.btnBorrar}>🗑️</button>
-                   <button onClick={guardarPlan} style={estilos.btnMiniG}>💾 GUARDAR</button>
+                   <button onClick={() => guardarPlan()} style={estilos.btnMiniG}>💾 GUARDAR</button>
                 </div>
             </div>
           </div>
@@ -394,8 +423,48 @@ export default function App() {
                   </SortableContext>
                 </DndContext>
                 {setlist.length === 0 && <div style={{textAlign:'center', padding:'20px', color:'#555'}}>No hay canciones en el plan</div>}
+                {pantalla === 'ensayo' && (
+                  <button onClick={() => setBuscadorCulto(true)} style={estilos.btnAgregarCulto}>+ Agregar canto</button>
+                )}
             </div>
         )}
+
+        {/* Buscador para agregar un canto de última hora desde el modo culto */}
+        {pantalla === 'ensayo' && buscadorCulto && (
+          <div style={estilos.fondoModal} onClick={() => setBuscadorCulto(false)}>
+            <div style={estilos.modal} onClick={(e) => e.stopPropagation()}>
+              <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px'}}>
+                <span style={{color: '#4da6ff', fontWeight: 'bold'}}>Agregar canto de última hora</span>
+                <button onClick={() => setBuscadorCulto(false)} style={estilos.btnX}>×</button>
+              </div>
+              <div style={{color: '#888', fontSize: '0.75rem', marginBottom: '10px'}}>
+                {indiceAbierto >= 0
+                  ? `Se agregará después de "${setlist[indiceAbierto].titulo}"`
+                  : 'Se agregará al final del plan'}
+              </div>
+              <input
+                type="text" autoFocus placeholder="🔍 Buscar canto..."
+                value={busquedaCulto} onChange={(e) => setBusquedaCulto(e.target.value)}
+                style={estilos.search}
+              />
+              <div style={{overflowY: 'auto', flex: 1}}>
+                {canciones
+                  .filter(c => (c.titulo || '').toLowerCase().includes(busquedaCulto.toLowerCase()))
+                  .map(c => (
+                    <div key={c.id} style={estilos.itemRepo} onClick={() => agregarUltimaHora(c)}>
+                      <div style={{flex: 1}}>
+                        <div style={{fontSize: '0.9rem', fontWeight: 'bold'}}>{c.titulo}</div>
+                        <div style={{fontSize: '0.7rem', color: '#888'}}>{c.tipo || 'Alabanza'} · {c.cantante || c.artista || 'Voz'}</div>
+                      </div>
+                      <span style={{...estilos.btnP, width: '36px', height: '36px', fontSize: '1.4rem'}}>+</span>
+                    </div>
+                  ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {aviso && <div style={estilos.aviso}>{aviso}</div>}
 
         {pantalla === 'ensayo' && setlist.length > 0 && (
           <div style={estilos.barraCulto}>
@@ -470,6 +539,11 @@ const estilos = {
   btnMenu: { padding: '18px', borderRadius: '15px', border: 'none', background: '#4da6ff', color: '#000', fontWeight: 'bold', fontSize: '1rem', cursor: 'pointer' },
   contenedor: { width: '100%', maxWidth: '450px', boxSizing: 'border-box', paddingBottom: '100px', zIndex: 1 },
   barraCulto: { position: 'fixed', bottom: 0, left: 0, right: 0, display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '12px', padding: '12px 10px calc(12px + env(safe-area-inset-bottom))', background: 'rgba(5,5,5,0.95)', borderTop: '1px solid #1e3a8a', zIndex: 50 },
+  btnIrCulto: { background: '#10b981', color: '#fff', border: 'none', padding: '10px 14px', borderRadius: '12px', fontSize: '0.85rem', fontWeight: 'bold' },
+  btnAgregarCulto: { width: '100%', padding: '14px', marginTop: '6px', background: 'transparent', color: '#4da6ff', border: '2px dashed #1e3a8a', borderRadius: '10px', fontWeight: 'bold', fontSize: '0.95rem' },
+  fondoModal: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.75)', zIndex: 100, display: 'flex', justifyContent: 'center', alignItems: 'flex-end' },
+  modal: { width: '100%', maxWidth: '600px', height: '80vh', background: '#0b0b0b', borderTop: '2px solid #1e3a8a', borderRadius: '16px 16px 0 0', padding: '16px 16px calc(16px + env(safe-area-inset-bottom))', boxSizing: 'border-box', display: 'flex', flexDirection: 'column' },
+  aviso: { position: 'fixed', top: '15px', left: '50%', transform: 'translateX(-50%)', background: '#10b981', color: '#fff', padding: '12px 18px', borderRadius: '12px', fontWeight: 'bold', fontSize: '0.9rem', zIndex: 200, boxShadow: '0 4px 20px rgba(0,0,0,0.5)', maxWidth: '90vw', textAlign: 'center' },
   btnBarra: { flex: 1, maxWidth: '170px', padding: '14px 10px', background: '#1e3a8a', color: '#fff', border: 'none', borderRadius: '12px', fontWeight: 'bold', fontSize: '0.95rem' },
   navTop: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '15px', width: '100%', padding: '10px 0', borderBottom: '1px solid rgba(255,255,255,0.1)' },
   logo: { color: '#4da6ff', margin: 0, fontSize: '1.1rem', fontWeight: 'bold' },
