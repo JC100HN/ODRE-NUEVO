@@ -8,18 +8,32 @@ import { DndContext, closestCenter, TouchSensor, MouseSensor, useSensor, useSens
 import { arrayMove, SortableContext, verticalListSortingStrategy, useSortable } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 
+// --- UTILIDADES ---
+// Fecha en formato AAAA-MM-DD usando la hora LOCAL (no UTC).
+// Antes se usaba toISOString(), que en Honduras (UTC-6) después de las 6 pm
+// devolvía el día siguiente y cargaba/guardaba el plan en la fecha equivocada.
+const fechaLocalISO = (d) => {
+  const anio = d.getFullYear();
+  const mes = String(d.getMonth() + 1).padStart(2, '0');
+  const dia = String(d.getDate()).padStart(2, '0');
+  return `${anio}-${mes}-${dia}`;
+};
+
+const transponer = (texto, cantidad) => {
+  if (!texto || !cantidad) return texto;
+  try { return Transposer.transpose(texto).up(cantidad).toString(); }
+  catch (e) { return texto; }
+};
+
 // --- COMPONENTE: ITEM DE CANCIÓN ---
-function ItemSortable({ c, cancionAbierta, setCancionAbierta, quitarDelSetlist, cambiarCategoria, modoLectura }) {
+function ItemSortable({ c, cancionAbierta, setCancionAbierta, quitarDelSetlist, cambiarCategoria, cambiarSemitonos, modoLectura }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: c.id });
-  const [misSemitonos, setMisSemitonos] = useState(0);
+  // Los semitonos ahora se guardan en el plan (c.semitonos), así no se pierden al recargar
+  const misSemitonos = c.semitonos || 0;
   const [tamanoLetra, setTamanoLetra] = useState(16);
   const estaAbierta = cancionAbierta === c.id;
 
-  const transponerIndividual = (texto, cantidad) => {
-    if (!texto || cantidad === 0) return texto;
-    try { return Transposer.transpose(texto).up(cantidad).toString(); } 
-    catch (e) { return texto; }
-  };
+  const transponerIndividual = transponer;
 
   const abrirEnlace = (plataforma) => {
     const busqueda = encodeURIComponent(`${c.titulo} ${c.cantante || c.artista || ''}`);
@@ -92,13 +106,13 @@ function ItemSortable({ c, cancionAbierta, setCancionAbierta, quitarDelSetlist, 
         <div style={estilos.contenido}>
           <div style={estilos.controlesLetra} onClick={(e) => e.stopPropagation()}>
             <div style={estilos.grupoControl}>
-                <button onClick={() => setMisSemitonos(s => s - 1)} style={estilos.btnT}>-</button>
+                <button onClick={() => cambiarSemitonos(c.id, misSemitonos - 1)} style={estilos.btnT}>-</button>
                 <span style={{color: '#fff', fontSize:'0.8rem', minWidth:'20px', textAlign:'center'}}>{misSemitonos}</span>
-                <button onClick={() => setMisSemitonos(s => s + 1)} style={estilos.btnT}>+</button>
+                <button onClick={() => cambiarSemitonos(c.id, misSemitonos + 1)} style={estilos.btnT}>+</button>
             </div>
             <div style={estilos.grupoControl}>
-                <button onClick={() => setTamanoLetra(s => s - 2)} style={estilos.btnT}>A-</button>
-                <button onClick={() => setTamanoLetra(s => s + 2)} style={estilos.btnT}>A+</button>
+                <button onClick={() => setTamanoLetra(s => Math.max(10, s - 2))} style={estilos.btnT}>A-</button>
+                <button onClick={() => setTamanoLetra(s => Math.min(40, s + 2))} style={estilos.btnT}>A+</button>
             </div>
           </div>
           <pre style={{...estilos.letraPre, fontSize: `${tamanoLetra}px`}}>
@@ -141,16 +155,26 @@ export default function App() {
 
   useEffect(() => {
     const cargarBiblioteca = async () => {
-      const { data } = await supabase.from('CANCIONES').select('*').order('titulo', { ascending: true });
+      const { data, error } = await supabase.from('CANCIONES').select('*').order('titulo', { ascending: true });
+      if (error) {
+        alert("⚠️ No se pudo cargar la biblioteca de cantos. Revisa tu conexión a internet.");
+        return;
+      }
       if (data) setCanciones(data.map((c, i) => ({ ...c, id: c.id || `lib-${i}` })));
     };
     cargarBiblioteca();
   }, []);
 
   useEffect(() => {
+    let cancelado = false; // evita que una respuesta vieja pise la fecha que se eligió después
     const cargarPlan = async () => {
-      const fechaISO = fecha.toISOString().split('T')[0];
-      const { data } = await supabase.from('planes_culto').select('*').eq('fecha', fechaISO).maybeSingle();
+      const fechaISO = fechaLocalISO(fecha);
+      const { data, error } = await supabase.from('planes_culto').select('*').eq('fecha', fechaISO).maybeSingle();
+      if (cancelado) return;
+      if (error) {
+        alert("⚠️ No se pudo cargar el plan de este día. Revisa tu conexión a internet.");
+        return;
+      }
       if (data && data.canciones) {
         setDirector(data.director || ""); setSetlist(data.canciones);
       } else {
@@ -158,23 +182,34 @@ export default function App() {
       }
     };
     cargarPlan();
+    return () => { cancelado = true; };
   }, [fecha]);
 
   const guardarPlan = async () => {
-    const fechaISO = fecha.toISOString().split('T')[0];
-    const { error } = await supabase.from('planes_culto').upsert({ 
-      fecha: fechaISO, director, canciones: setlist 
+    const fechaISO = fechaLocalISO(fecha);
+    const { error } = await supabase.from('planes_culto').upsert({
+      fecha: fechaISO, director, canciones: setlist
     }, { onConflict: 'fecha' });
-    if (!error) alert("✅ Sincronizado");
+    if (error) {
+      alert("❌ No se pudo guardar. Revisa tu conexión a internet e inténtalo de nuevo.");
+    } else {
+      alert("✅ Sincronizado");
+    }
   };
 
   const borrarPlan = async () => {
+    // NOTA: esta clave solo evita borrados por accidente. La protección real
+    // se configura en Supabase (permisos / inicio de sesión).
     const password = window.prompt("Introduce clave para borrar:");
-    if (password === "1234") {
-      const fechaISO = fecha.toISOString().split('T')[0];
-      await supabase.from('planes_culto').delete().eq('fecha', fechaISO);
-      setSetlist([]); setDirector(""); alert("🗑️ Borrado");
+    if (password === null) return; // canceló
+    if (password !== "1234") { alert("Clave incorrecta"); return; }
+    const fechaISO = fechaLocalISO(fecha);
+    const { error } = await supabase.from('planes_culto').delete().eq('fecha', fechaISO);
+    if (error) {
+      alert("❌ No se pudo borrar. Revisa tu conexión a internet e inténtalo de nuevo.");
+      return;
     }
+    setSetlist([]); setDirector(""); alert("🗑️ Borrado");
   };
 
   // --- FUNCIÓN DE REFLEXIÓN MEJORADA ---
@@ -258,7 +293,8 @@ export default function App() {
                        if (cancionesDeCat.length > 0) {
                          msj += `*${cat.toUpperCase()}:*\n`;
                          cancionesDeCat.forEach(c => {
-                           msj += ` · ${c.titulo.toUpperCase()} ([${c.tono}])\n`;
+                           const tonoFinal = transponer(c.tono || c.key, c.semitonos);
+                           msj += ` · ${(c.titulo || '').toUpperCase()}${tonoFinal ? ` (${tonoFinal})` : ''}\n`;
                          });
                          msj += `\n`;
                        }
@@ -282,6 +318,7 @@ export default function App() {
                         <ItemSortable key={c.id} c={c} cancionAbierta={cancionAbierta} setCancionAbierta={setCancionAbierta}
                             modoLectura={pantalla === 'ensayo'}
                             cambiarCategoria={(id, cat) => setSetlist(setlist.map(item => item.id === id ? { ...item, categoria: cat } : item))}
+                            cambiarSemitonos={(id, n) => setSetlist(setlist.map(item => item.id === id ? { ...item, semitonos: n } : item))}
                             quitarDelSetlist={(id) => setSetlist(setlist.filter(x => x.id !== id))} 
                         />
                     ))}
@@ -300,7 +337,7 @@ export default function App() {
                     <button key={t} onClick={() => setFiltroTipo(t)} style={filtroTipo === t ? estilos.tabActiva : estilos.tabInactiva}>{t}</button>
                 ))}
             </div>
-            {canciones.filter(c => (c.titulo).toLowerCase().includes(busqueda.toLowerCase())).filter(c => (c.tipo || 'Alabanza') === filtroTipo).map(c => (
+            {canciones.filter(c => (c.titulo || '').toLowerCase().includes(busqueda.toLowerCase())).filter(c => (c.tipo || 'Alabanza') === filtroTipo).map(c => (
               <div key={c.id} style={estilos.itemRepo}>
                 <div style={{flex: 1}}>
                   <div style={{fontSize: '0.85rem', fontWeight: 'bold'}}>{c.titulo}</div>
