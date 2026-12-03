@@ -319,7 +319,7 @@ export default function App() {
   return (
     <div style={estilos.fondo}>
       <div style={estilos.overlayFijo}></div>
-      <div style={estilos.contenedor}>
+      <div style={{...estilos.contenedor, maxWidth: pantalla === 'ensayo' ? '1200px' : '720px'}}>
         
         <div style={estilos.navTop}>
            <button onClick={() => setPantalla('inicio')} style={estilos.btnRegresar}>← Inicio</button>
@@ -439,6 +439,8 @@ export default function App() {
       <style>{`
         .custom-calendar { width: 100% !important; border: none !important; color: black !important; border-radius: 10px; overflow: hidden; }
         .react-calendar__tile { color: black !important; padding: 10px 5px !important; font-size: 0.8rem; }
+        .react-calendar__navigation button { color: black !important; font-weight: bold; }
+        .react-calendar__tile--active { color: white !important; }
         ::-webkit-scrollbar { width: 4px; }
         ::-webkit-scrollbar-thumb { background: #333; border-radius: 10px; }
       `}</style>
